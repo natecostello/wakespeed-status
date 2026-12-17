@@ -35,37 +35,72 @@ NMEA_CHARGER_CONFIGURATION_STATUS =         0x1F216
 NMEA_BATTERY_CONFIGURATION_STATUS =         0x1F219
 NMEA_CONVERTER_STATUS =                     0x1F306
 
+# RV-C CHARGER_STATUS operating state (byte 6).
+# https://www.rvia.org/rv-c/1631/editorial-error-chargerstatus
+OPERATING_STATES = {
+    0: 'Disabled',
+    1: 'Not charging',
+    2: 'Bulk',
+    3: 'Absorption',
+    4: 'Overcharge',
+    5: 'Equalize',
+    6: 'Float',
+    7: 'Constant voltage/current',
+}
+
+
+def _uint16(data, start):
+    """Little-endian 16-bit value at data[start:start+2], or None when the
+    sender marks it "not available" or "error" (0xFFFF, 0xFFFE) or the frame
+    is too short."""
+    if len(data) < start + 2:
+        return None
+    value = int.from_bytes(data[start:start + 2], 'little')
+    if value >= 0xFFFE:
+        return None
+    return value
+
+
+def _uint8(data, index):
+    """Byte at data[index], or None when it is "not available" or "error"
+    (0xFF, 0xFE) or the frame is too short."""
+    if len(data) <= index:
+        return None
+    value = data[index]
+    if value >= 0xFE:
+        return None
+    return value
+
 
 
 class WakespeedMonitor(Listener, Instrument):
 
     def __init__(self):
 
-        #RC-V CHARGER STATUS
-        self.charge_voltage_target = 0
-        self.charge_current_target = 0
-        #self.charge_current_percent_max = 0
-        #self.operating_state = 0
-        #self.default_power_on_state = 0
-        #self.auto_recharge_enable = 0
-        #self.force_charge = 0
+        # Every value is None until a frame provides it, and goes back to
+        # None when the Wakespeed reports it as not available. None is
+        # written as an empty string by getmeasurement.
 
-        #RC-V CHARGER STATUS_2
-        #self.charger_priority = 0
-        self.charging_voltage = 0
-        self.charging_current = 0
-        self.charger_temperature = 0
+        #RV-C CHARGER STATUS
+        self.charge_voltage_target = None
+        self.charge_current_target = None
+        self.operating_state = None
+
+        #RV-C CHARGER STATUS_2
+        self.charging_voltage = None
+        self.charging_current = None
+        self.charger_temperature = None
 
         #J1939 ALTERNATOR_INFORMATION_MESSAGE
-        self.alternator_speed = 0
+        self.alternator_speed = None
 
         #NMEA ENGINE_PARAMETERS_RAPID_UPDATE
-        self.engine_speed = 0
+        self.engine_speed = None
 
         #NMEA CHARGER_CONFIGURATION_STATUS
         # #traditionally current command limit %, but wakespeed uses for field drive
         # https://github.com/victronenergy/venus/issues/779#issuecomment-773434948
-        self.field_drive = 0 
+        self.field_drive = None
 
 
     @property
@@ -86,47 +121,33 @@ class WakespeedMonitor(Listener, Instrument):
     def parameters(self) -> 'list[str]':
         """Required for Instrument"""
         return [
-            self.name + '.CVT.V', 
-            self.name + '.CCT.A', 
-            #self.name + '.CC Percent Max.%',
-            #self.name + '.State.string',
-            #self.name + '.POState.string',
-            #self.name + '.Auto recharge.string',
-            #self.name + '.Forced charge.string',
-            
-            #self.name + '.Charter Priority.integer'
+            self.name + '.CVT.V',
+            self.name + '.CCT.A',
             self.name + '.CV.V',
             self.name + '.CC.A',
             self.name + '.Alternator Temperature.C',
-
             self.name + '.Alternator Speed.RPM',
-
             self.name + '.Engine Speed.RPM',
+            self.name + '.Field Drive.%',
+            # Added after the columns above so their order is unchanged.
+            self.name + '.State.string']
 
-            self.name + '.Field Drive.%']
-    
     def getmeasurement(self, name: str) -> str:
-        """Required for Instrument"""
-        if (name == self.name + '.CVT.V'):
-            return str(self.charge_voltage_target)
-        if (name == self.name + '.CCT.A'):
-            return str(self.charge_current_target)
-        # if (name == self.name + '.State.string'):
-        #     return str(self.operating_state)
-        # if (name == self.name + '.Forced charge.string'):
-        #     return str(self.force_charge)
-        if (name == self.name + '.CV.V'):
-            return str(self.charging_voltage)
-        if (name == self.name + '.CC.A'):
-            return str(self.charging_current)
-        if (name == self.name + '.Alternator Temperature.C'):
-            return str(self.charger_temperature)
-        if (name == self.name + '.Alternator Speed.RPM'):
-            return str(self.alternator_speed)
-        if (name == self.name + '.Engine Speed.RPM'):
-            return str(self.engine_speed)
-        if (name == self.name + '.Field Drive.%'):
-            return str(self.field_drive)
+        """Required for Instrument. An empty string means no value: nothing
+        received yet, or the Wakespeed reports the value as not available."""
+        values = {
+            self.name + '.CVT.V': self.charge_voltage_target,
+            self.name + '.CCT.A': self.charge_current_target,
+            self.name + '.CV.V': self.charging_voltage,
+            self.name + '.CC.A': self.charging_current,
+            self.name + '.Alternator Temperature.C': self.charger_temperature,
+            self.name + '.Alternator Speed.RPM': self.alternator_speed,
+            self.name + '.Engine Speed.RPM': self.engine_speed,
+            self.name + '.Field Drive.%': self.field_drive,
+            self.name + '.State.string': self.operating_state,
+        }
+        value = values.get(name)
+        return '' if value is None else str(value)
 
 
     def on_message_received(self, msg):
@@ -139,66 +160,48 @@ class WakespeedMonitor(Listener, Instrument):
 
 
     def translateMessageAndUpdate(self, message):
+        data = message.data
+
         #Extract RVC DGN
         dgn = (message.arbitration_id & RVC_MASK) >> RVC_SHIFT
 
         if dgn == CHARGER_STATUS:
-            self.charge_voltage_target = round(0.05 * int.from_bytes(message.data[1:3], 'little'), 2)
-            self.charge_current_target = round(-1600 + 0.05 * int.from_bytes(message.data[3:5], 'little'), 2)
-            
+            raw = _uint16(data, 1)
+            self.charge_voltage_target = None if raw is None else round(0.05 * raw, 2)
+            raw = _uint16(data, 3)
+            self.charge_current_target = None if raw is None else round(-1600 + 0.05 * raw, 2)
+            raw = _uint8(data, 6)
+            if raw is None:
+                self.operating_state = None
+            else:
+                self.operating_state = OPERATING_STATES.get(raw, 'Unknown (' + str(raw) + ')')
+
         if dgn == CHARGER_STATUS_2:
-            self.charging_voltage = round(0.05 * int.from_bytes(message.data[3:5], 'little'), 2)
-            self.charging_current = round(-1600 + 0.05 * int.from_bytes(message.data[5:7], 'little'), 2)
-            self.charger_temperature = round(-40 + 1.0 * message.data[7], 1)
+            raw = _uint16(data, 3)
+            self.charging_voltage = None if raw is None else round(0.05 * raw, 2)
+            raw = _uint16(data, 5)
+            self.charging_current = None if raw is None else round(-1600 + 0.05 * raw, 2)
+            raw = _uint8(data, 7)
+            self.charger_temperature = None if raw is None else round(-40 + 1.0 * raw, 1)
 
         #Extract J1939 PGN
         pgn = (message.arbitration_id & J1939_MASK) >> J1939_SHIFT
 
         if pgn == ALTERNATOR_INFORMATION_MESSAGE:
-            self.alternator_speed = round(0.5 * int.from_bytes(message.data[0:2], 'little'), 1)
+            raw = _uint16(data, 0)
+            self.alternator_speed = None if raw is None else round(0.5 * raw, 1)
 
         #Extract NMEA PGN
         pgn = (message.arbitration_id & NMEA_MASK) >> NMEA_SHIFT
 
         if pgn == NMEA_ENGINE_PARAMETERS_RAPID_UPDATE:
-            self.engine_speed = round(0.25 * int.from_bytes(message.data[1:3], 'little'), 2)
-        
+            raw = _uint16(data, 1)
+            self.engine_speed = None if raw is None else round(0.25 * raw, 2)
+
         if pgn == NMEA_CHARGER_CONFIGURATION_STATUS:
-            if message.data[5] != 0xFF:
-                self.field_drive = round(1.0 * message.data[5])
-
-
-
-                
-        # if message.arbitration_id == BATTERY_VOLT_CURRENT_TEMP_ID:
-        #     self.battery_voltage = round(0.01 * int.from_bytes(message.data[0:2], 'little'), 2)
-        #     self.battery_current = round(0.1 * int.from_bytes(message.data[2:4], 'little', signed=True), 1)
-        #     self.battery_temperature = round(0.1 * int.from_bytes(message.data[4:6], 'little'), 1)
-            
-        # if message.arbitration_id == MIN_MAX_CELL_VOLT_TEMP_ID:
-        #     self.min_cell_voltage = round(0.001 * int.from_bytes(message.data[0:2], 'little'), 3)
-        #     self.max_cell_voltage = round(0.001 * int.from_bytes(message.data[2:4], 'little'), 3)
-        #     self.min_temperature = int.from_bytes(message.data[4:6], 'little') - KELVN_TO_C
-        #     self.max_temperature = int.from_bytes(message.data[6:8], 'little') - KELVN_TO_C
-            
-        # if message.arbitration_id == RATED_CAPACITY:
-        #     self.rated_capacity = int.from_bytes(message.data[0:2], 'little')
-        #     if self.rated_capacity > 250:
-        #         self.rated_capacity += 1
-            
-        # if message.arbitration_id == CHEM_HWVERS_CAPACITY_SWVERS_ID:
-        #     self.remaining_capacity = int.from_bytes(message.data[4:6], 'little')
-
-        # if message.arbitration_id == ALARM_WARNING_ID:
-        #     self.alarmBytes = message.data[0:4]
-        #     bits = ''
-        #     for byte in self.alarmBytes:
-        #         bits += '{0:0>8b}'.format(byte) + ' '
-        #     self.alarmBits = bits[:-1]
-
-        #     self.warningBytes = message.data[4:8]
-        #     bits = ''
-        #     for byte in self.warningBytes:
-        #         bits += '{0:0>8b}'.format(byte) + ' '
-        #     self.warningBits = bits[:-1]
-
+            # The Wakespeed sends this PGN in several forms; only the one
+            # that carries the field drive updates it, so a frame without it
+            # leaves the last value in place.
+            raw = _uint8(data, 5)
+            if raw is not None:
+                self.field_drive = round(1.0 * raw)
