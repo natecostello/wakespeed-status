@@ -78,8 +78,10 @@ class WakespeedMonitor(Listener, Instrument):
     def __init__(self):
 
         # Every value is None until a frame provides it, and goes back to
-        # None when the Wakespeed reports it as not available. None is
-        # written as an empty string by getmeasurement.
+        # None when the Wakespeed reports it as not available. Field drive
+        # is the exception: it keeps its last value (see
+        # translateMessageAndUpdate). None is written as an empty string by
+        # getmeasurement.
 
         #RV-C CHARGER STATUS
         self.charge_voltage_target = None
@@ -134,7 +136,8 @@ class WakespeedMonitor(Listener, Instrument):
 
     def getmeasurement(self, name: str) -> str:
         """Required for Instrument. An empty string means no value: nothing
-        received yet, or the Wakespeed reports the value as not available."""
+        received yet, or the Wakespeed reports the value as not available
+        (field drive instead keeps its last value)."""
         values = {
             self.name + '.CVT.V': self.charge_voltage_target,
             self.name + '.CCT.A': self.charge_current_target,

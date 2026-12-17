@@ -25,7 +25,7 @@ This is a package to collect data from a Wakespeed 500 connected to a raspberry 
 | `ws-can.Field Drive.%` | NMEA 2000 Charger Configuration Status (0x1F216) |
 | `ws-can.State.string` | RV-C CHARGER_STATUS operating state: Disabled, Not charging, Bulk, Absorption, Overcharge, Equalize, Float, Constant voltage/current |
 
-A value is an empty string until a frame provides it, and whenever the Wakespeed reports it as "not available".  (Up to version 0.0.3 these read `0`, and "not available" decoded as numbers such as 1676.75 A and 32767.5 RPM.)
+A value is an empty string until a frame provides it, and whenever the Wakespeed reports it as "not available".  Field Drive is the exception: it keeps its last value when a frame does not carry it, because the Wakespeed sends that message in several forms and only one holds the field drive.  (Up to version 0.0.3 these read `0`, and "not available" decoded as numbers such as 1676.75 A and 32767.5 RPM.)
 
 ## Tests
 
